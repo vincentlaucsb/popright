@@ -26,8 +26,11 @@ import {
   normalizeOptions,
   normalizeTargets,
   resolveItems,
-  selectableIndexes
+  selectableIndexes, splitClasses
 } from "./utils.js";
+
+import { LiveRenderer } from "./LiveRenderer.js";
+import type { LiveSurface } from "./types.js";
 
 type Cleanup = () => void;
 
@@ -37,6 +40,7 @@ interface ContextMenuInternalOptions {
 
   /** Submenus are real ContextMenu objects, but they do not participate as root menus. */
   register?: boolean;
+  surface?: LiveSurface;
 }
 
 /**
@@ -90,14 +94,13 @@ export class ContextMenu {
 
   readonly registeredWithController: boolean;
 
-  /**
-   * Tracks the submenu item source that produced the current child.
-   * Re-entering the already-open trigger should preserve the submenu instead
-   * of tearing down and recreating its DOM.
-   */
-  private itemsSource: unknown = null;
+  /** Only an external renderer borrows a surface across openings. */
+  readonly surface?: LiveSurface;
+  live?: LiveRenderer;
+
 
   constructor(controller: MenuController, target: unknown, options: ContextMenuOptions, internal: ContextMenuInternalOptions = {}) {
+    this.surface = internal.surface;
     this.controller = controller;
     this.targets = normalizeTargets(target);
     this.options = normalizeOptions(options);
@@ -132,7 +135,7 @@ export class ContextMenu {
     }
 
     const items = normalizeItems(resolveItems(this.options.items, context));
-    if (!hasSelectableOrLabelContent(items)) {
+    if (!this.surface && !hasSelectableOrLabelContent(items)) {
       if (this.registeredWithController) {
         this.controller.clearActive(this);
       }
@@ -150,6 +153,13 @@ export class ContextMenu {
     }
     this.previousFocus = document.activeElement;
     this.currentContext = context;
+    if (this.surface) {
+      this.root = this.surface.root;
+      this.live = new LiveRenderer(this.surface);
+      this.attachGlobalListeners();
+      this.live.attach(this,input);
+      return;
+    }
     this.items = items;
     this.activeIndex = firstSelectableIndex(items);
 
@@ -205,6 +215,7 @@ export class ContextMenu {
 
   close(reason: CloseReason = "manual", nativeEvent?: Event): void {
     /** Closing a parent owns closing its descendant submenu branch. */
+    this.controller.cancelRequest(this);
     this.closeChild(reason, nativeEvent);
     if (!this.root) {
       if (reason === "destroy" && this.registeredWithController) {
@@ -214,6 +225,7 @@ export class ContextMenu {
     }
 
     const root = this.root;
+    if (this.parent) this.currentContext?.target?.setAttribute("aria-expanded", "false");
     this.root = null;
     this.items = [];
     this.activeIndex = -1;
@@ -221,9 +233,11 @@ export class ContextMenu {
     this.globalCleanups.splice(0).forEach((cleanup) => cleanup());
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = null;
-    root.remove();
+    if (!this.surface) root.remove();
+    this.live = undefined;
 
-    if (this.previousFocus instanceof HTMLElement) {
+    if (this.previousFocus instanceof HTMLElement && !["outside-pointer","blur","reopen"].includes(reason)
+      && (root.contains(root.ownerDocument.activeElement) || root.ownerDocument.activeElement === root.ownerDocument.body)) {
       this.previousFocus.focus({ preventScroll: true });
     }
     this.previousFocus = null;
@@ -235,7 +249,9 @@ export class ContextMenu {
 
   update(options: Partial<ContextMenuOptions>): void {
     this.options = normalizeOptions({ ...this.options, ...options });
-    if (this.root) {
+    this.childMenu?.live?.refresh(this.childMenu);
+    if (this.live) this.live.refresh(this);
+    else if (this.root) {
       applyTheme(this.root, this.options.theme);
     }
   }
@@ -285,7 +301,7 @@ export class ContextMenu {
   }
 
   canOpenFromNativeEvent(event: Event): boolean {
-    return this.options.trigger === event.type;
+    return this.hasTargets() && this.options.trigger === event.type;
   }
 
   getClosestTarget(eventTarget: EventTarget | null): Element | undefined {
@@ -434,6 +450,17 @@ export class ContextMenu {
     }
     const root = this.root;
     const ownerDocument = root.ownerDocument;
+    // Only the parent sees both portals. A second outside-pointer listener
+    // would dismiss a submenu when moving back to its trigger.
+    if (this.parent) {
+      const leave = (event: FocusEvent) => {
+        if (this.options.closeOnBlur && !this.parent?.containsRoot(event.relatedTarget))
+          this.parent?.close("blur",event);
+      };
+      root.addEventListener("focusout",leave);
+      this.globalCleanups.push(()=>root.removeEventListener("focusout",leave));
+      return;
+    }
     const pointerListener = (event: PointerEvent) => {
       /**
        * Browser clicks dispatch pointerdown before click. For click-triggered
@@ -466,6 +493,9 @@ export class ContextMenu {
       this.close("blur", event);
     };
     const scrollListener = (event: Event) => {
+      if (this.options.closeOnScroll && event.target instanceof Node && root.contains(event.target)) {
+        this.closeChild("scroll",event);
+      }
       // Internal scrolling leaves this menu's anchor intact, including portaled
       // descendants. Outside scrolling still invalidates its opening geometry.
       if (this.containsRoot(event.target)) {
@@ -498,11 +528,7 @@ export class ContextMenu {
   }
 
   onPointerMove(event: PointerEvent): void {
-    const item = (event.target as Element | null)?.closest?.("[data-popright-item]");
-    if (!item || !this.root?.contains(item)) {
-      return;
-    }
-    const index = Number((item as HTMLElement).dataset.index);
+    const index = this.eventIndex(event);
     if (isSelectable(this.items[index])) {
       this.activeIndex = index;
       this.updateActiveDom();
@@ -514,20 +540,26 @@ export class ContextMenu {
     }
   }
 
+  private eventIndex(event: Event) {
+    if (this.live) return this.live.index(event.target);
+    const row = (event.target as Element | null)?.closest?.<HTMLElement>("[data-popright-item]");
+    return row && this.root?.contains(row) ? Number(row.dataset.index) : -1;
+  }
+
   onClick(event: MouseEvent): void {
-    const item = (event.target as Element | null)?.closest?.("[data-popright-item]");
-    if (!item || !this.root?.contains(item)) {
-      return;
-    }
-    this.selectIndex(Number((item as HTMLElement).dataset.index), event);
+    this.selectIndex(this.eventIndex(event), event);
   }
 
   onKeyDown(event: KeyboardEvent): void {
     if (event.key === "Escape" && this.options.closeOnEscape) {
       event.preventDefault();
-      this.close("escape", event);
+      if (this.parent) {
+        this.parent.closeChild("escape",event);
+        this.parent.root?.focus({preventScroll:true});
+      } else this.close("escape", event);
       return;
     }
+    if (this.live && event.target !== this.root && this.eventIndex(event) === -1) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       this.moveActive(1);
@@ -552,7 +584,11 @@ export class ContextMenu {
     }
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      this.selectIndex(this.activeIndex, event);
+      if (this.live) {
+        const row = this.live.rows[this.activeIndex];
+        if (row && !row.disabled) row.element.click();
+      }
+      else this.selectIndex(this.activeIndex, event);
       return;
     }
     const dir = this.options.dir ?? this.root?.dir ?? "ltr";
@@ -585,6 +621,7 @@ export class ContextMenu {
           ? 0
           : selectable.length - 1
         : (currentPosition + delta + selectable.length) % selectable.length;
+    this.closeChild();
     this.activeIndex = selectable[nextPosition];
     this.updateActiveDom();
   }
@@ -617,13 +654,9 @@ export class ContextMenu {
     }
     this.options.onSelect?.(event);
 
-    if (this.parent && this.options.closeOnSelect && !closePrevented) {
-      this.parent.close("select", nativeEvent);
-      return;
-    }
-
-    if (this.options.closeOnSelect && !closePrevented) {
-      this.close("select", nativeEvent);
+    const auto = "closeOnSelect" in item ? item.closeOnSelect : undefined;
+    if ((auto ?? this.options.closeOnSelect) && !closePrevented) {
+      (this.parent ?? this).close("select", nativeEvent);
     }
   }
 
@@ -631,7 +664,8 @@ export class ContextMenu {
     if (!this.root) {
       return;
     }
-    updateActiveDom(this.root, this.items, this.activeIndex, this.options);
+    if (this.live) this.surface?.onActiveChange?.(this.live.rows[this.activeIndex] ?? null);
+    else updateActiveDom(this.root, this.items, this.activeIndex, this.options);
   }
 
   containsRoot(target: EventTarget | null): boolean {
@@ -651,11 +685,12 @@ export class ContextMenu {
       return;
     }
 
-    const trigger = this.root.querySelector<HTMLElement>(`[data-popright-item][data-index="${index}"]`);
+    const liveRow = this.live?.rows[index];
+    const trigger = liveRow?.element ?? this.root.querySelector<HTMLElement>(`[data-popright-item][data-index="${index}"]`);
     if (!trigger) {
       return;
     }
-    if (this.childMenu?.isOpen && this.childMenu.itemsSource === item.items) {
+    if (this.childMenu?.isOpen && this.childMenu.currentContext?.target === trigger) {
       return;
     }
 
@@ -664,7 +699,7 @@ export class ContextMenu {
     const childItems = normalizeItems(resolveItems(item.items, this.currentContext ?? createMenuContext({}))).filter(
       isChildMenuItem
     );
-    if (!hasSelectableOrLabelContent(childItems)) {
+    if (this.parent || (!liveRow?.submenu && !hasSelectableOrLabelContent(childItems))) {
       return;
     }
 
@@ -684,9 +719,9 @@ export class ContextMenu {
         onClose: undefined,
         onSelect: (event) => this.options.onSelect?.(event)
       },
-      { parent: this, register: false }
+      { parent: this, register: false, surface: liveRow?.submenu }
     );
-    childMenu.itemsSource = item.items;
+
     this.childMenu = childMenu;
 
     childMenu.openNow({
@@ -695,9 +730,9 @@ export class ContextMenu {
       context: this.currentContext?.data
     });
     trigger.setAttribute("aria-expanded", String(childMenu.isOpen));
-    if (childMenu.root) {
+    if (childMenu.root && !liveRow) {
       childMenu.root.dataset.poprightSubmenu = "";
-      childMenu.root.classList.add(this.options.classes?.submenu ?? "popright-submenu");
+      childMenu.root.classList.add("popright-submenu", ...splitClasses(this.options.classes?.submenu ?? ""));
       childMenu.root.focus({ preventScroll: true });
     }
   }
@@ -708,6 +743,7 @@ export class ContextMenu {
       return;
     }
     this.childMenu = null;
+    child.close(reason, nativeEvent);
     child.destroy();
     const trigger = this.root?.querySelector<HTMLElement>("[data-popright-submenu-trigger][aria-expanded='true']");
     trigger?.setAttribute("aria-expanded", "false");

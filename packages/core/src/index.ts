@@ -88,3 +88,20 @@ export function __getDefaultControllerForTests(): MenuController {
 
 export { contextMenuTheme };
 export type * from "./types.js";
+
+
+import type {HeadlessMenuOptions, HeadlessMenuInstance} from "./types.js";
+
+/** Attach shared Popright interactions to a framework-owned, focusable root. */
+export function createHeadlessMenu(surface: HeadlessMenuOptions): HeadlessMenuInstance {
+  const menu = new ContextMenu(defaultController, null, {...surface, trigger:"manual", items:[]}, {surface});
+  return {
+    open: input => menu.requestOpen(input ?? {}),
+    close: reason => menu.close(reason),
+    update: options => menu.update(options),
+    refresh: () => menu.live?.refresh(menu),
+    destroy: () => menu.destroy(),
+    get root() {return menu.root},
+    get isOpen() {return menu.isOpen}
+  };
+}

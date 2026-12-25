@@ -7,6 +7,7 @@ function createControllerSpy() {
   const requestOpen = vi.fn();
   const controller = {
     register: vi.fn(),
+    cancelRequest: vi.fn(),
     unregister: vi.fn(),
     requestOpen,
     clearActive: vi.fn(),

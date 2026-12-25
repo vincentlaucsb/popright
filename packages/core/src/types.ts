@@ -243,6 +243,8 @@ export type MenuChildItemsInput = MenuChildItem[] | ((context: MenuContext) => M
 
 /** Standard selectable command row. */
 export interface MenuActionItem {
+  /** Override the menu-wide close policy for this command. */
+  closeOnSelect?: boolean;
   type?: typeof MenuItemType.Item;
   id: string;
   label: string;
@@ -355,4 +357,30 @@ export interface MenuCloseEvent {
 /** Event object sent before item resolution/rendering; return false to cancel. */
 export interface MenuBeforeOpenEvent {
   context: MenuContext;
+}
+
+
+/** A live command in DOM order. Omit decorative content and native form fields. */
+export interface LiveRow {
+  id: string;
+  element: HTMLElement;
+  disabled?: boolean;
+  closeOnSelect?: boolean;
+  submenu?: LiveSurface;
+}
+
+/** The caller owns visibility, content, semantics and DOM lifetime. */
+export interface LiveSurface {
+  root: HTMLElement;
+  getItems(): LiveRow[];
+  onOpenChange?(open: boolean): void | Promise<void>;
+  onActiveChange?(row: LiveRow | null): void;
+}
+
+/** Options for a renderer that supplies actual DOM instead of item data. */
+export type HeadlessMenuOptions = LiveSurface & Omit<ContextMenuOptions, "items" | "trigger">;
+/** Call refresh after the framework commits changes to rows or layout. */
+export interface HeadlessMenuInstance extends Omit<ContextMenuInstance, "update"> {
+  refresh(): void;
+  update(options: Partial<Omit<ContextMenuOptions, "items" | "trigger">>): void;
 }
