@@ -117,6 +117,7 @@ export function renderActionRow({
 
   if (hasIcons) {
     const icon = renderIcon(root.ownerDocument, item.icon, { item, context });
+    icon.className = composeClass(icon.className,options.classes?.icon,item.classes?.icon);
     element.append(icon);
   }
 

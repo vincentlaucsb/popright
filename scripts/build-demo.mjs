@@ -23,6 +23,8 @@ const builtScript = sourceScript.replace(
 
 await writeFile(path.join(out, "index.html"), builtHtml);
 await writeFile(path.join(out, "demo.js"), builtScript);
+const live = await readFile(path.join(root, "examples", "vanilla", "live.html"), "utf8");
+await writeFile(path.join(out, "live.html"), live.replace("../../packages/core/dist/index.js", "./assets/core/index.js"));
 await cp(path.join(root, "packages", "core", "dist"), assets, { recursive: true });
 await rm(path.join(assets, "styles.css"), { force: true });
 await cp(path.join(root, "packages", "core", "dist", "styles.css"), path.join(assets, "popright.css"));

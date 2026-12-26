@@ -28,6 +28,7 @@ interface OpenCandidate {
   input: OpenInput;
   targetDepth: number;
   registeredAt: number;
+  revision?: number;
 }
 
 /**
@@ -57,6 +58,13 @@ export class MenuController {
    */
   #eventCandidates = new WeakMap<Event, OpenCandidate[]>();
 
+  #revisions = new WeakMap<ControlledMenu,number>();
+
+  /** Invalidate requests queued in an earlier native event or before teardown. */
+  cancelRequest(menu: ControlledMenu) {
+    this.#revisions.set(menu,(this.#revisions.get(menu) ?? 0)+1);
+  }
+
   register(menu: ControlledMenu): void {
     this.#menus.add(menu);
     menu.registeredAt = ++this.#registeredCounter;
@@ -70,6 +78,7 @@ export class MenuController {
   }
 
   requestOpen(menu: ControlledMenu, input: OpenInput): void {
+    this.cancelRequest(menu);
     const event = input.triggerEvent;
     if (!event) {
       this.#open(menu, input);
@@ -91,7 +100,7 @@ export class MenuController {
        * a winner, which avoids requiring users to stop propagation manually.
        */
       queueMicrotask(() => {
-        const candidates = this.#eventCandidates.get(event);
+        const candidates = this.#eventCandidates.get(event)?.filter(c=>c.revision===this.#revisions.get(c.menu));
         this.#eventCandidates.delete(event);
         if (!candidates || candidates.length === 0) {
           return;
@@ -102,6 +111,7 @@ export class MenuController {
     }
 
     group.push({
+      revision: this.#revisions.get(menu),
       menu,
       input,
       targetDepth,

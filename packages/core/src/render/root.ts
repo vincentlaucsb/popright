@@ -18,7 +18,7 @@ export function createMenuRoot({
   if (options.id) {
     root.id = options.id;
   }
-  root.className = composeClass(DEFAULT_CLASSES.menu, options.className);
+  root.className = composeClass(DEFAULT_CLASSES.menu, options.classes?.menu, options.className);
   root.dataset.poprightMenu = "";
   root.dataset.poprightMenuType = options.menuType;
   root.setAttribute("role", "menu");

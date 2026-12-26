@@ -107,3 +107,48 @@ npm run serve:demo
 `npm run serve:demo` rebuilds stale package and demo output before serving the vanilla demo at `http://localhost:4173` and the React demo at `http://localhost:4173/react/`. `npm run build:demo` is still available for CI and publishing workflows that only need the static files.
 
 The workspace is intentionally dependency-light while the core API settles.
+
+
+## Framework-owned DOM (0.2)
+
+Run `npm run build:demo` and serve `dist-demo/live.html` for a working input and action alongside a data menu.
+
+The default controller arbitrates between vanilla, React and framework-owned roots.
+Use the same copy of `popright` in the bundle. This example expects a connected
+hidden element with tabindex="-1", role="menu", and buttons with role="menuitem",
+unique IDs and tabindex="-1".
+
+```ts
+import { createHeadlessMenu } from "popright";
+const menu = createHeadlessMenu({
+  root,
+  getItems: () => Array.from(root.querySelectorAll("button"), element => ({
+    id: element.id, element, disabled: element.disabled
+  })),
+  onOpenChange(open) { root.hidden = !open },
+  onActiveChange(row) {
+    if (row) root.setAttribute("aria-activedescendant", row.element.id);
+    else root.removeAttribute("aria-activedescendant");
+  }
+});
+trigger.oncontextmenu = event => {
+  event.preventDefault();
+  menu.open({ target: trigger, x: event.clientX, y: event.clientY, triggerEvent: event });
+};
+```
+
+Supply only commands in live DOM order. Omit labels, dividers and form fields.
+Return a render promise from onOpenChange(true) for asynchronous frameworks.
+Core measures after it resolves. Close, replacement and destroy invalidate old
+renders. Call refresh() after keyed updates, update({closeOnScroll:false}) for
+options, close() to dismiss and destroy() when unmounting. For a dropdown pass
+placement "target" and an open target. A row can provide one child LiveSurface
+via submenu. closeOnSelect on a row overrides the root. Enter and Space trigger
+the actual element click. Native controls outside registered rows keep their keys.
+
+The framework owns the portal, children, classes, accessible names, active state
+and hiding on close. Use a named dialog for mixed controls. Core temporarily
+sets visibility, position, left, top, max-height, overflow-y and z-index.
+It manages aria-expanded on submenu triggers (initialize false), listens for
+click, pointer movement, keyboard, focus, outside pointer, scroll and resize,
+and releases listeners and borrowed styles on close. It never removes a borrowed root.
